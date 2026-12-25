@@ -11,9 +11,21 @@ self.addEventListener('message', e => {
 });
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
-self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== CACHE).map(x => caches.delete(x)))).then(() => self.clients.claim())));
+// 25 Dec 2026 (app blocked: too many photo downloads on the free plan): photos are kept on the phone.
+// A photo file never changes, so it is downloaded once and then shown from the phone (the newest 800 are kept).
+const PHOTOS = 'kt-photos-v1';
+const PHOTO_RE = /\/storage\/v1\/object\/public\/files\/.+\.(jpe?g|png|webp)$/i;
+function photo(req) {
+  return caches.open(PHOTOS).then(c => c.match(req.url).then(hit => hit || fetch(req.url, { mode: 'cors', credentials: 'omit' }).then(r => {
+    if (r && r.status === 200) c.put(req.url, r.clone()).then(() => c.keys()).then(k => { if (k.length > 800) return Promise.all(k.slice(0, k.length - 800).map(x => c.delete(x))); }).catch(() => {});
+    else if (/_t\.jpg$/.test(req.url)) return photo({ url: req.url.replace(/_t\.jpg$/, '_m.jpg') });   // no small copy: show the normal photo
+    return r;
+  }).catch(() => fetch(req))));
+}
+self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== CACHE && x !== PHOTOS).map(x => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
+  if (e.request.method === 'GET' && /\.supabase\.co$/.test(u.hostname) && PHOTO_RE.test(u.pathname) && !u.search) { e.respondWith(photo(e.request)); return; }
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   if (e.request.mode === 'navigate') {
     // 20 Nov 2026 ("app too slow"): open at once from the phone's copy; get the new version quietly in the background.
